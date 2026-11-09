@@ -1,0 +1,18 @@
+<Project>
+
+  <PropertyGroup>
+    <RumblePath Condition="'$(RumblePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\RUMBLE</RumblePath>
+    <Il2CppPath>$(RumblePath)\MelonLoader\Il2CppAssemblies</Il2CppPath>
+    <ModsOutputPath>$(RumblePath)\Mods</ModsOutputPath>
+  </PropertyGroup>
+  
+  <PropertyGroup>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+</Project>
