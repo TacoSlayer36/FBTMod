@@ -1,5 +1,6 @@
 ﻿using Il2CppRUMBLE.Players;
 using Il2CppRUMBLE.Players.Subsystems;
+using Il2CppSteamworks;
 using MelonLoader;
 using System.Collections.Generic;
 using System.Linq;
@@ -38,6 +39,7 @@ public class FullBodyTracking : MonoBehaviour
     public void Start()
     {
         Main.AllFBTs.Add(this);
+        ToggleVrikLegSolving(true);
 
         // Create tracking spheres
         trackersParent = new GameObject("TrackerSpheres").transform;
@@ -114,9 +116,11 @@ public class FullBodyTracking : MonoBehaviour
     public void ToggleVrikLegSolving(bool toggle)
     {
         var ik = Owner.PlayerIK.VrIK;
-        var value = toggle ? 1f : 0f;
+        if (ik == null) return;
 
-        Owner.GetSubsystem<PlayerIK>().VrIK.solver.hasLegs = toggle;
+        var value = toggle ? 0f : 1f;
+
+        ik.solver.hasLegs = toggle;
 
         ik.solver.leftLeg.positionWeight = value;
         ik.solver.rightLeg.positionWeight = value;
@@ -152,11 +156,11 @@ public class FullBodyTracking : MonoBehaviour
         chestTarget.rotation = chest.rotation;
 
         Pose leftKneeTarget = new Pose();
-        leftKneeTarget.position = leftLowerLeg.position + bendForward * 0.05f;
+        leftKneeTarget.position = leftLowerLeg.position;
         leftKneeTarget.rotation = leftLowerLeg.rotation;
 
         Pose rightKneeTarget = new Pose();
-        rightKneeTarget.position = rightLowerLeg.position + bendForward * 0.05f;
+        rightKneeTarget.position = rightLowerLeg.position;
         rightKneeTarget.rotation = rightLowerLeg.rotation;
 
         Pose leftFootTarget = new Pose();
@@ -273,18 +277,14 @@ public class FullBodyTracking : MonoBehaviour
             if (!Main.instance.Trackers.TryGetValue(calibration.DeviceIndex, out var state))
                 continue;
 
-            Vector3 localTrackerPos = root.InverseTransformPoint(state.position);
-            Vector3 correctedLocalPos = localTrackerPos + calibration.offset.position;
+            var pos = state.position + state.rotation * calibration.offset.position;
+            var rot = state.rotation * calibration.offset.rotation;
 
-            transform.position = root.TransformPoint(correctedLocalPos);
+            transform.position = pos;
+            transform.rotation = rot;
 
-            Quaternion localTrackerRot = ToLocalRotation(root, state.rotation);
-            Quaternion correctedLocalRot = localTrackerRot * calibration.offset.rotation;
-
-            transform.rotation = ToWorldRotation(root, correctedLocalRot);
-
-            debugSpheres[i].transform.position = transform.position;
-            debugSpheres[i].transform.rotation = transform.rotation;
+            debugSpheres[i].transform.position = pos;
+            debugSpheres[i].transform.rotation = rot;
         }
     }
 

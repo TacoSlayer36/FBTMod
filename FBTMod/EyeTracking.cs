@@ -89,7 +89,7 @@ public class EyeTracking : MonoBehaviour
     {
         if (Disabled) return;
 
-        if (Type is FBTType.Tracked && Config.EnableEyeTracking.Value)
+        if (Type is FBTType.Tracked && Config.EnableET.Value)
         {
             UpdateBones();
         }

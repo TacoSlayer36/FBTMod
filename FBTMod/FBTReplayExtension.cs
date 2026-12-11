@@ -23,6 +23,7 @@ public class FBTReplayExtension
     // Delta-compression is not used in this example, but is highly recommended.
     internal static FBTState lastState;
 
+    internal static MelonPreferences_Entry<bool> EnableFBT;
     internal static MelonPreferences_Entry<bool> RecordFBT;
 
     // Field identifiers used when writing frame data.
@@ -175,7 +176,8 @@ public class FBTReplayExtension
                 PlayerController player = ReplayMod.Core.Main.Playback.PlaybackPlayers[ownerId].Controller;
                 FullBodyTracking fbt = player.GetComponent<FullBodyTracking>();
                 if (fbt == null) return;
-                fbt.Disabled = false;
+                fbt.Disabled = !Config.EnableFBT.EditedValue;
+                if (!fbt.Disabled) fbt.ToggleVrikLegSolving(false);
 
                 if (fbt.LeftLegSolver == null || fbt.RightLegSolver == null) return;
 
@@ -189,8 +191,10 @@ public class FBTReplayExtension
                 {
                     GameObject debugSphere = fbt.debugSpheres[(int)role];
                     if (debugSphere?.active == true)
+                    {
                         fbt.debugSpheres[(int)role].transform.position = tracker.position;
                         fbt.debugSpheres[(int)role].transform.rotation = tracker.rotation;
+                    }
                 }
             }
         }

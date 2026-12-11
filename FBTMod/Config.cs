@@ -15,8 +15,9 @@ internal static class Config
     internal const string CONFIG_FILE = "config.cfg";
 
     internal static MelonPreferences_Category BodySettings;
+    internal static MelonPreferences_Entry<bool> EnableFBT;
     internal static MelonPreferences_Category EyeSettings;
-    internal static MelonPreferences_Entry<bool> EnableEyeTracking;
+    internal static MelonPreferences_Entry<bool> EnableET;
     internal static MelonPreferences_Entry<bool> ShowTrackingMarkers;
     internal static MelonPreferences_Entry<bool> ShowGazeVisualizer;
     internal static MelonPreferences_Entry<float> EyeSeparationOffset;
@@ -36,6 +37,8 @@ internal static class Config
             }
         );
 
+        EnableFBT = BodySettings.CreateEntry("FBT_Enable", true, "Enable", "Show FBT");
+
         ShowTrackingMarkers = BodySettings.CreateEntry("FBT_ShowTrackingMarkers", true, "Show Tracking Markers", "Show spheres at the location of each body tracker.");
 
         FBTReplayExtension.RecordFBT = BodySettings.CreateEntry("FBT_RecordFBT", true, "Record FBT", "Record full body tracking in ReplayMod");
@@ -43,7 +46,7 @@ internal static class Config
         EyeSettings = MelonPreferences.CreateCategory("FBTMod_EyeSettings", "Eye Tracking");
         EyeSettings.SetFilePath(Path.Combine(Main.USER_DATA, CONFIG_FILE));
 
-        EnableEyeTracking = EyeSettings.CreateEntry("FBT_EnableEyeTracking", true, "Enable Eye Tracking", "Use eye tracking if your hardware supports it.");
+        EnableET = EyeSettings.CreateEntry("FBT_EnableEyeTracking", true, "Enable Eye Tracking", "Use eye tracking if your hardware supports it.");
         ShowGazeVisualizer = EyeSettings.CreateEntry("FBT_ShowGazeVisualizer", true, "Show Gaze Visualizer", "Show an indicator of where you are looking on the Legacy Camera.");
 
         ETReplayExtension.RecordET = EyeSettings.CreateEntry("FBT_RecordET", true, "Record ET", "Record eye tracking in ReplayMod");
@@ -51,8 +54,9 @@ internal static class Config
 
         UI.RegisterMelon(Main.instance, BodySettings, EyeSettings);
 
+        EnableFBT.OnEntryValueChanged.Subscribe(Main.OnEnableFBTToggled);
         ShowTrackingMarkers.OnEntryValueChanged.Subscribe(Main.OnShowTrackersToggled);
-        EnableEyeTracking.OnEntryValueChanged.Subscribe(Main.OnEnableEyeTrackingToggled);
+        EnableET.OnEntryValueChanged.Subscribe(Main.OnEnableEyeTrackingToggled);
         ShowGazeVisualizer.OnEntryValueChanged.Subscribe(Main.OnShowGazeVisualizerToggled);
     }
 }

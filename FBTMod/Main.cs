@@ -3,12 +3,11 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using BuildSoft.OscCore;
 using Il2CppRUMBLE.Input;
 using Il2CppRUMBLE.Managers;
 using Il2CppRUMBLE.Players;
-using Il2CppSmartLocalization.Editor;
+using Il2CppRUMBLE.Players.Subsystems;
 using MelonLoader;
 using ReplayMod.Replay;
 using RumbleModdingAPI.RMAPI;
@@ -169,7 +168,7 @@ namespace FBTMod
 
         private void RunGlobalInit()
         {
-            if (Config.EnableEyeTracking.Value) StartEyeTracking();
+            if (Config.EnableET.Value) StartEyeTracking();
 
             globalInit = true;
         }
@@ -274,22 +273,23 @@ namespace FBTMod
 
                 available.Remove(bestIndex);
 
-                Vector3 localTrackerPos = root.InverseTransformPoint(Trackers[bestIndex].position);
-                Vector3 localTargetPos = root.InverseTransformPoint(target.position);
+                Vector3 globalOffsetPos = target.position - Trackers[bestIndex].position;
+                Vector3 localOffsetPos = Quaternion.Inverse(Trackers[bestIndex].rotation) * globalOffsetPos;
+
 
                 Quaternion localTrackerRot = ToLocalRotation(root, Trackers[bestIndex].rotation);
                 Quaternion localTargetRot = ToLocalRotation(root, target.rotation);
-                
+
                 LocalFBT.TrackerOffsets[role] = new TrackerCalibration
                 {
                     DeviceIndex = bestIndex,
                     offset = new Pose
                     {
-                        position = localTargetPos - localTrackerPos,
+                        position = localOffsetPos,
                         rotation = Quaternion.Inverse(localTrackerRot) * localTargetRot
                     }
                 };
-                
+
                 LoggerInstance.Msg($"{role} assigned to tracker {bestIndex}, distance {bestDistance:F3}");
             }
 
@@ -357,9 +357,16 @@ namespace FBTMod
 
             IsCalibrating = false;
             IsCalibrated = true;
-            LocalFBT.Disabled = false;
+            LocalFBT.Disabled = !Config.EnableFBT.EditedValue;
         }
 
+        public static void OnEnableFBTToggled(bool oldValue, bool newValue)
+        {
+            foreach (FullBodyTracking fbt in AllFBTs)
+            {
+                fbt.enabled = newValue;
+            }
+        }
         public static void OnShowTrackersToggled(bool _, bool newValue)
         {
             ToggleTrackingMarkers(newValue);
@@ -433,6 +440,11 @@ namespace FBTMod
         {
             if (newValue) StartEyeTracking();
             else StopEyeTracking();
+
+            foreach (EyeTracking et in AllETs)
+            {
+                et.enabled = newValue;
+            }
         }
 
         public static void OnShowGazeVisualizerToggled(bool _, bool newValue)
@@ -508,25 +520,26 @@ namespace FBTMod
             
             Vector3 hipToKneeHint = KneeHint.position - hipPos;
             // Flattens the vector to only tell which side of the hip-to-foot line it's on rather than the distance along it.
-            Vector3 bendDir = Vector3.ProjectOnPlane(hipToKneeHint, legForward);
+            //Vector3 bendDir = Vector3.ProjectOnPlane(hipToKneeHint, legForward);
+            Vector3 bendDir = KneeHint.rotation * Vector3.back;
 
             // Corrections in case of odd positioning
-            if (bendDir.sqrMagnitude < 0.0001f)
-                bendDir = Vector3.ProjectOnPlane(lastGoodBendDir, legForward);
-            
-            if (bendDir.sqrMagnitude < 0.0001f)
-                bendDir = Vector3.ProjectOnPlane(UpperLeg.forward, legForward);
-
-            if (bendDir.sqrMagnitude < 0.0001f)
-                return;
+            //if (bendDir.sqrMagnitude < 0.0001f)
+            //    bendDir = Vector3.ProjectOnPlane(lastGoodBendDir, legForward);
+            //
+            //if (bendDir.sqrMagnitude < 0.0001f)
+            //    bendDir = Vector3.ProjectOnPlane(UpperLeg.forward, legForward);
+            //
+            //if (bendDir.sqrMagnitude < 0.0001f)
+            //    return;
 
             bendDir.Normalize();
 
             // Sudden flip correction
-            if (Vector3.Dot(bendDir, lastGoodBendDir) < -0.25f)
-                bendDir = lastGoodBendDir;
-            else
-                lastGoodBendDir = bendDir;
+            //if (Vector3.Dot(bendDir, lastGoodBendDir) < -0.25f)
+            //    bendDir = lastGoodBendDir;
+            //else
+            //    lastGoodBendDir = bendDir;
             
             // Knee Position calculation
             float x = (dist * dist + upperLen * upperLen - lowerLen * lowerLen) / (2f * dist);
@@ -569,18 +582,20 @@ namespace FBTMod
         }
     }
 
-    [HarmonyLib.HarmonyPatch(typeof(PlayerController), "Initialize")]
+    [HarmonyLib.HarmonyPatch(typeof(PlayerVisuals), nameof(PlayerVisuals.Initialize))]
     public static class PlayerInitPatch
     {
-        private static void Postfix(ref Player player)
+        private static void Postfix(ref PlayerController controller)
         {
-            FullBodyTracking newFBT = player.Controller.gameObject.AddComponent<FullBodyTracking>();
-            newFBT.Owner = player.Controller;
+            GameObject.Destroy(controller.gameObject.GetComponent<FullBodyTracking>());
+            FullBodyTracking newFBT = controller.gameObject.AddComponent<FullBodyTracking>();
+            newFBT.Owner = controller;
 
-            EyeTracking newET = player.Controller.gameObject.AddComponent<EyeTracking>();
-            newET.Owner = player.Controller;
+            GameObject.Destroy(controller.gameObject.GetComponent<EyeTracking>());
+            EyeTracking newET = controller.gameObject.AddComponent<EyeTracking>();
+            newET.Owner = controller;
 
-            if (player.Controller.controllerType is Il2CppRUMBLE.Players.ControllerType.Local) // If the player is you, Tracked
+            if (controller.controllerType is Il2CppRUMBLE.Players.ControllerType.Local) // If the player is you, Tracked
             {
                 newFBT.Type = FullBodyTracking.FBTType.Tracked;
                 Main.LocalFBT = newFBT;
@@ -591,8 +606,7 @@ namespace FBTMod
             }
             else
             {
-                //TODO: if (ReplayMod.Replay.Utilities.IsReplayClone(player.Controller)) // If player is part of a replay, Animated
-                if (true)
+                if (ReplayMod.Replay.Utilities.IsReplayClone(controller)) // If player is part of a replay, Animated
                 {
                     newFBT.Type = FullBodyTracking.FBTType.Animated;
                     newET.Type = FullBodyTracking.FBTType.Animated;
@@ -608,8 +622,10 @@ namespace FBTMod
             {
                 newFBT.CreateCalibrationTargets();
                 newFBT.CreateLegSolvers();
-                newFBT.ToggleVrikLegSolving(false);
             }
+
+            newFBT.enabled = Config.EnableFBT.EditedValue;
+            newET.enabled = Config.EnableET.EditedValue;
         }
     }
 }
