@@ -11,7 +11,7 @@ internal sealed class Settings
 
     private readonly MelonPreferences_Entry<string> _newMoveName;
 
-    public Settings(CalibrationService calibration, FootPoseService footPoses)
+    public Settings(CalibrationService calibration, FootPoseService footPoses, BodyTrackingService bodyTracking)
     {
         // Doesn't create it if it already exists
         Directory.CreateDirectory(UserDataPath);
@@ -22,6 +22,13 @@ internal sealed class Settings
         UI.CreateButtonEntry(Category, "Calibrate", "Calibrate",
             "Starts FBT Calibration. Line yourself up with the shown pose, then pres both triggers to confirm.",
             calibration.StartCalibration);
+
+        ShowTrackingMarkers = Category.CreateEntry("FBT_ShowTrackingMarkers", false, "Show Tracking Markers",
+            "Show spheres at the location of each body tracker.");
+        bodyTracking.ShowDebug = ShowTrackingMarkers.Value;
+        ShowTrackingMarkers.OnEntryValueChanged.Subscribe((_, shown) => bodyTracking.ShowDebug = shown);
+
+        FBTReplayExtension.RecordFBT = Category.CreateEntry("FBT_RecordFBT", true, "Record FBT", "Record full body tracking in ReplayMod");
 
         _newMoveName = Category.CreateEntry("FBT_NewMoveName", "Straight", "New Move Name", "An existing rumble move name for your sequence to activate.");
 
@@ -45,7 +52,28 @@ internal sealed class Settings
             "FBT relay server UDP Port. Requires restart.");
         PhotonEventCode = Category.CreateEntry("FBT_PhotonEventCode", 177, "Photon Event Code",
             "Photon event code. Requires restart.");
+
+        EyeCategory = MelonPreferences.CreateCategory("FBTMod_EyeSettings", "Eye Tracking");
+        EyeCategory.SetFilePath(Path.Combine(UserDataPath, ConfigFileName));
+
+        EnableEyeTracking = EyeCategory.CreateEntry("FBT_EnableEyeTracking", true, "Enable Eye Tracking",
+            "Use eye tracking if your hardware supports it.");
+        ShowGazeVisualizer = EyeCategory.CreateEntry("FBT_ShowGazeVisualizer", true, "Show Gaze Visualizer",
+            "Show an indicator of where you are looking on the Legacy Camera.");
+        ETReplayExtension.RecordET = EyeCategory.CreateEntry("FBT_RecordET", true, "Record ET", "Record eye tracking in ReplayMod");
+        EyeSeparationOffset = EyeCategory.CreateEntry("FBT_EyeSeparationOffset", -15f, "Eye Separation",
+            "Offset how far apart your eyes are looking");
     }
+
+    public MelonPreferences_Entry<bool> ShowTrackingMarkers { get; }
+
+    public MelonPreferences_Entry<bool> EnableEyeTracking { get; }
+
+    public MelonPreferences_Entry<bool> ShowGazeVisualizer { get; }
+
+    public MelonPreferences_Entry<float> EyeSeparationOffset { get; }
+
+    public MelonPreferences_Category EyeCategory { get; }
 
     public MelonPreferences_Entry<bool> RelayEnabled { get; }
 

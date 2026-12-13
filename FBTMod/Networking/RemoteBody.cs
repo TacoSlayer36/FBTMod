@@ -11,7 +11,6 @@ internal sealed class RemoteBody
 {
     private const float StaleSeconds = 1f;
     private const float Smoothing = 20f;
-    private const int LegSolveIterations = 3;
 
     private readonly PlayerController _controller;
     private readonly Transform _hips;
@@ -118,11 +117,8 @@ internal sealed class RemoteBody
         if (ToWorld(root, TrackerSlot.LeftFoot, _leftFoot) && ToWorld(root, TrackerSlot.LeftKnee, _leftKnee) &&
             ToWorld(root, TrackerSlot.RightFoot, _rightFoot) && ToWorld(root, TrackerSlot.RightKnee, _rightKnee))
         {
-            for (var i = 0; i < LegSolveIterations; i++)
-            {
-                _leftLeg.Solve();
-                _rightLeg.Solve();
-            }
+            _leftLeg.Solve();
+            _rightLeg.Solve();
         }
 
         return true;

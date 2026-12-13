@@ -20,7 +20,7 @@ internal static class PoseMapping
 
     public static Vector3 ToNumerics(this UnityVector3 v) => new(v.x, v.y, v.z);
 
-    public static Quaternion ToNumerics(this UnityQuaternion q) => new (q.x, q.y, q.z, q.w);
+    public static Quaternion ToNumerics(this UnityQuaternion q) => new(q.x, q.y, q.z, q.w);
 
     public static UnityVector3 ToUnity(this Vector3 v) => new(v.X, v.Y, v.Z);
 

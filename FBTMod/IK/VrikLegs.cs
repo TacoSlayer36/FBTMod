@@ -9,6 +9,8 @@ internal static class VrikLegs
         var ik = controller.PlayerIK.VrIK;
         var value = enabled ? 1f : 0f;
 
+        ik.solver.hasLegs = enabled;
+
         ik.solver.leftLeg.positionWeight = value;
         ik.solver.rightLeg.positionWeight = value;
 

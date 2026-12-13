@@ -6,7 +6,6 @@ namespace FBTMod.Services;
 
 internal sealed class BodyTrackingService(OpenVrService openVr, CalibrationService calibration)
 {
-    private const int LegSolveIterations = 3;
     private const float HipPositionWeight = 1f;
     private const float HipRotationWeight = 1f;
     private const float ChestRotationWeight = 1f;
@@ -14,6 +13,22 @@ internal sealed class BodyTrackingService(OpenVrService openVr, CalibrationServi
     private readonly OpenVrService _openVr = openVr;
     private readonly CalibrationService _calibration = calibration;
     private readonly GameObject[] _debugSpheres = new GameObject[64];
+    private bool _showDebug;
+
+    public bool ShowDebug
+    {
+        get => _showDebug;
+        set
+        {
+            _showDebug = value;
+
+            foreach (var sphere in _debugSpheres)
+            {
+                if (sphere != null)
+                    sphere.SetActive(value);
+            }
+        }
+    }
 
     public void CreateDebugSpheres()
     {
@@ -23,6 +38,7 @@ internal sealed class BodyTrackingService(OpenVrService openVr, CalibrationServi
             trackerSphere.GetComponent<Renderer>().material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
             Object.Destroy(trackerSphere.GetComponent<Collider>());
             trackerSphere.transform.localScale = Vector3.one * 0.2f;
+            trackerSphere.SetActive(_showDebug);
             _debugSpheres[i] = trackerSphere;
         }
     }
@@ -79,10 +95,7 @@ internal sealed class BodyTrackingService(OpenVrService openVr, CalibrationServi
 
     public void SolveLegs()
     {
-        for (var i = 0; i < LegSolveIterations; i++)
-        {
-            _calibration.LeftLegSolver?.Solve();
-            _calibration.RightLegSolver?.Solve();
-        }
+        _calibration.LeftLegSolver?.Solve();
+        _calibration.RightLegSolver?.Solve();
     }
 }

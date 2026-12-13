@@ -14,6 +14,8 @@ internal sealed class LegIKSolver
 
     public float Weight { get; set; } = 1f;
 
+    public float LegTwistWeight { get; set; } = 0.3f;
+
     private readonly float _upperLen;
     private readonly float _lowerLen;
 
@@ -105,10 +107,14 @@ internal sealed class LegIKSolver
         // Then, we move y in the knee bend direction, which is the distance perpendicular to the hip-to-foot line. This gives us the final
         // solved knee position.
 
+        // Start with the knee roughly well oriented. this is for the thigh's inline rotation
+        _upperLeg.rotation = Quaternion.Slerp(_upperLeg.rotation, _kneeHint.Rotation, LegTwistWeight);
         // Rotates the upper leg transform so the child joint, the knee, points toward the solved position
         RotateBoneToPoint(_upperLeg, _lowerLeg.position, solvedKneePos, Weight);
         // Simply rotates the lower leg's end point to match the (clamped) foot tracker position.
         RotateBoneToPoint(_lowerLeg, _foot.position, solvedFootPos, Weight);
+
+        _foot.rotation = _footTarget.Rotation;
     }
 
     private static void RotateBoneToPoint(Transform bone, Vector3 currentEndPos, Vector3 desiredEndPos, float weight)

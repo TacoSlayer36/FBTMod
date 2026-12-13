@@ -71,13 +71,17 @@
       <HintPath>$(ModsOutputPath)\RumbleModdingAPI.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="ReplayMod">
+      <HintPath>$(ReplayModPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
 	</ItemGroup>
 
 	<!-- Copies the built mod into RUMBLE\Mods; warns instead of failing while the game holds the file. -->
 	<Target Name="CopyToMods" AfterTargets="Build" Condition="'$(CopyToMods)' == 'true'">
 		<ItemGroup>
 			<RelayLibs Include="$(TargetDir)RumbleRelay.Client.dll;$(TargetDir)RumbleRelay.Protocol.dll" />
-			<RelayLibs Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'LiteNetLib'" />
+			<RelayLibs Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'LiteNetLib' or '%(RuntimeCopyLocalItems.NuGetPackageId)' == 'BuildSoft.OscCore'" />
 		</ItemGroup>
 		<Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModsOutputPath)" Retries="2" RetryDelayMilliseconds="500" ContinueOnError="true" />
 		<Message Importance="high" Text="Copied $(TargetName).dll to RUMBLE\Mods." />

@@ -5,6 +5,9 @@
     <Il2CppPath>$(RumblePath)\MelonLoader\Il2CppAssemblies</Il2CppPath>
     <ModsOutputPath>$(RumblePath)\Mods</ModsOutputPath>
     <UserLibsOutputPath>$(RumblePath)\UserLibs</UserLibsOutputPath>
+    <!-- ReplayMod is optional at runtime but building needs a copy. -->
+    <ReplayModPath Condition="'$(ReplayModPath)' == '' and Exists('$(ModsOutputPath)\ReplayMod.dll')">$(ModsOutputPath)\ReplayMod.dll</ReplayModPath>
+    <ReplayModPath Condition="'$(ReplayModPath)' == ''">$(RumblePath)\DisabledMods\ReplayMod.dll</ReplayModPath>
     <RelaySourcePath Condition="'$(RelaySourcePath)' == ''">$(MSBuildThisFileDirectory)..\RumbleRelay\rumble-relay</RelaySourcePath>
   </PropertyGroup>
   
