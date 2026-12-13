@@ -1,0 +1,254 @@
+using FBTMod.Services;
+using Il2CppExitGames.Client.Photon;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Il2CppPhoton.Pun;
+using Il2CppPhoton.Realtime;
+using RumbleRelay.Client;
+using RumbleRelay.Protocol;
+using UnityEngine;
+
+namespace FBTMod.Networking;
+
+internal interface INetworkingService
+{
+    void LateUpdate();
+    void OnMapInitialized();
+    void OnPhotonEvent(EventData photonEvent);
+    void Shutdown();
+    void Start(Settings settings);
+    void Update();
+}
+
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "Lives as long as the mod; the relay client is disposed in Shutdown (OnApplicationQuit).")]
+internal sealed class NetworkingService(CalibrationService calibration) : INetworkingService
+{
+    private const float SendInterval = 1f / 30f;
+    private const float PruneInterval = 1f;
+
+    private readonly CalibrationService _calibration = calibration;
+    private readonly Dictionary<int, RemoteBody> _bodies = [];
+    private readonly HashSet<int> _boundActors = [];
+    private readonly List<int> _scratch = [];
+    private readonly PoseFrame _outgoing = new();
+
+    private RelayClient? _relay;
+    private FbtClient? _fbt;
+    private byte _eventCode;
+    private string? _photonRoom;
+    private float _nextSend;
+    private float _nextPrune;
+
+    public static NetworkingService? Instance { get; private set; } // For harmony to bind PhotonCachedEvent
+
+    public void Start(Settings settings)
+    {
+        if (!settings.RelayEnabled.Value)
+        {
+            Logger.Info("FBT networking is turned off in settings.");
+            return;
+        }
+
+        _eventCode = (byte)Math.Clamp(settings.PhotonEventCode.Value, 1, 199);
+        _relay = new RelayClient(new RelayClientOptions
+        {
+            Host = settings.RelayHost.Value,
+            Port = settings.RelayPort.Value,
+            ClientInfo = "FBTMod/" + typeof(NetworkingService).Assembly.GetName().Version,
+            GetCredential = () => Task.FromResult(RelayCredential.Anonymous(LocalName())),
+            Log = message => Logger.Debug("[relay] " + message),
+        });
+        _fbt = _relay.Register(new FbtClient());
+        _fbt.LocalBindingReady += _ => PublishRemoteIdentifier();
+        _fbt.BoundPoseReceived += OnBoundPose;
+        _relay.Connect();
+
+        Instance = this;
+        Logger.Info($"FBT sharing on: relay {settings.RelayHost.Value}:{settings.RelayPort.Value}, Photon event {_eventCode}.");
+    }
+
+    public void Update()
+    {
+        if (_relay == null || _fbt == null)
+            return;
+
+        _relay.Poll();
+        FollowPhotonRoom();
+
+        if (Time.time >= _nextPrune)
+        {
+            _nextPrune = Time.time + PruneInterval;
+            ForgetDepartedActors();
+        }
+    }
+
+    public void LateUpdate()
+    {
+        if (_fbt == null)
+            return;
+
+        SendLocalPose();
+
+        _scratch.Clear();
+        foreach (var (actor, body) in _bodies)
+        {
+            if (!body.Apply(Time.deltaTime, Time.time))
+                _scratch.Add(actor);
+        }
+
+        foreach (var actor in _scratch)
+            _bodies.Remove(actor);
+    }
+
+    public void OnMapInitialized() => ReleaseBodies();
+
+    public void OnPhotonEvent(EventData photonEvent)
+    {
+        if (_fbt == null || photonEvent.Code != _eventCode)
+            return;
+
+        var sender = photonEvent.Sender; // set by the Photon server, can't be faked by the sender
+        if (sender <= 0 || sender == PhotonNetwork.LocalPlayer?.ActorNumber)
+            return;
+
+        var payload = ReadPhotonByteArray(photonEvent.CustomData);
+        if (payload != null && _fbt.OnPhotonBinding(sender, payload))
+        {
+            _boundActors.Add(sender);
+            Logger.Debug($"FBT: Photon actor {sender} linked to their relay stream");
+        }
+    }
+
+    public void Shutdown()
+    {
+        ReleaseBodies();
+        _relay?.Dispose();
+        _relay = null;
+        _fbt = null;
+        Instance = null;
+    }
+
+    private void FollowPhotonRoom()
+    {
+        var room = PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom?.Name : null;
+        if (room == _photonRoom)
+            return;
+
+        _photonRoom = room;
+        ReleaseBodies();
+        _boundActors.Clear();
+
+        if (room == null)
+        {
+            _fbt!.Leave();
+            _fbt.ClearPhotonBindings();
+            return;
+        }
+
+        _fbt!.JoinPhotonRoom(room); // also clears old bindings
+        PublishRemoteIdentifier();
+    }
+
+    private void PublishRemoteIdentifier()
+    {
+        var payload = _fbt?.CreatePhotonBindingPayload();
+        if (payload == null || !PhotonNetwork.InRoom)
+            return;
+
+        var remove = new RaiseEventOptions { CachingOption = EventCaching.RemoveFromRoomCache };
+        PhotonNetwork.RaiseEvent(_eventCode, null, remove, SendOptions.SendReliable);
+
+        var add = new RaiseEventOptions { CachingOption = EventCaching.AddToRoomCache, Receivers = ReceiverGroup.Others };
+        var array = new Il2CppStructArray<byte>(payload);
+        PhotonNetwork.RaiseEvent(_eventCode, new Il2CppSystem.Object(array.Pointer), add, SendOptions.SendReliable);
+    }
+
+    private void SendLocalPose()
+    {
+        if (!_calibration.IsCalibrated || _calibration.IsCalibrating || !_fbt!.InRoom || _fbt.Members.Count == 0)
+            return;
+        if (Time.time < _nextSend)
+            return;
+        _nextSend = Time.time + SendInterval;
+
+        var root = FbtMod.LocalPlayer?.Controller?.PlayerVR?.transform;
+        if (root == null)
+            return;
+
+        _outgoing.Mask = 0;
+        foreach (var (role, slot) in PoseMapping.Roles)
+        {
+            if (!_calibration.RuntimeTrackerTransforms.TryGetValue(role, out var pose))
+                continue;
+
+            var localPosition = root.InverseTransformPoint(pose.Position);
+            var localRotation = RotationHelpers.ToLocalRotation(root, pose.Rotation);
+            _outgoing.Set(slot, localPosition.ToNumerics(), localRotation.ToNumerics());
+        }
+
+        if (_outgoing.Mask != 0)
+            _fbt.SendPose(_outgoing);
+    }
+
+    private void OnBoundPose(int actorNumber, RemoteMember member, PoseFrame frame)
+    {
+        if (!_bodies.TryGetValue(actorNumber, out var body))
+        {
+            body = RemoteBody.TryCreate(actorNumber);
+            if (body == null)
+                return; // avatar not spawned yet
+            _bodies[actorNumber] = body;
+        }
+
+        body.Receive(frame, Time.time);
+    }
+
+    private void ForgetDepartedActors()
+    {
+        var players = PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom?.Players : null;
+        if (players == null || _fbt == null)
+            return;
+
+        _scratch.Clear();
+        foreach (var actor in _boundActors)
+        {
+            if (!players.ContainsKey(actor))
+                _scratch.Add(actor);
+        }
+
+        foreach (var actor in _scratch)
+        {
+            _boundActors.Remove(actor);
+            _fbt.ForgetPhotonActor(actor);
+            if (_bodies.Remove(actor, out var body))
+                body.Release();
+        }
+    }
+
+    private void ReleaseBodies()
+    {
+        foreach (var body in _bodies.Values)
+            body.Release();
+        _bodies.Clear();
+    }
+
+    private static byte[]? ReadPhotonByteArray(Il2CppSystem.Object? data)
+    {
+        if (data == null || data.GetIl2CppType().FullName != "System.Byte[]")
+            return null;
+
+        var array = new Il2CppStructArray<byte>(data.Pointer);
+        return array.Length is > 0 and <= 64 ? array.ToArray() : null;
+    }
+
+    private static string LocalName()
+    {
+        try
+        {
+            return FbtMod.LocalPlayer?.Data?.GeneralData?.PublicUsername ?? "";
+        }
+        catch (NullReferenceException)
+        {
+            return "";
+        }
+    }
+}

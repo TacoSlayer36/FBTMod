@@ -102,5 +102,8 @@ dotnet_diagnostic.IDE0045.severity = silent
 dotnet_diagnostic.IDE0010.severity = silent
 dotnet_diagnostic.IDE0072.severity = silent
 
+# CA1859: Use concrete types when possible for improved performance
+dotnet_diagnostic.CA1859.severity = silent
+
 [FBTMod/openvr_api.cs]
 generated_code = true
