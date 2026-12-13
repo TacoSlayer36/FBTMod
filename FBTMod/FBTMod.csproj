@@ -22,4 +22,8 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="$(RelaySourcePath)\src\RumbleRelay.Client\RumbleRelay.Client.csproj" />
+  </ItemGroup>
+
 </Project>

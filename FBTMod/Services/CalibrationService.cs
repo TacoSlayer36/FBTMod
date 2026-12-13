@@ -82,7 +82,7 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
 
         _skeleton.ToggleTPose(FbtMod.LocalPlayer.Controller, false);
 
-        ToggleVrikLegSolving(false);
+        VrikLegs.SetEnabled(FbtMod.LocalPlayer.Controller, false);
 
         IsCalibrating = false;
         IsCalibrated = true;
@@ -275,20 +275,5 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
 
         Logger.Info("Leg solvers created.");
         return true;
-    }
-
-    private static void ToggleVrikLegSolving(bool toggle)
-    {
-        var ik = FbtMod.LocalPlayer.Controller.PlayerIK.VrIK;
-        var value = toggle ? 1f : 0f;
-
-        ik.solver.leftLeg.positionWeight = value;
-        ik.solver.rightLeg.positionWeight = value;
-
-        ik.solver.leftLeg.rotationWeight = value;
-        ik.solver.rightLeg.rotationWeight = value;
-
-        ik.solver.leftLeg.bendGoalWeight = value;
-        ik.solver.rightLeg.bendGoalWeight = value;
     }
 }

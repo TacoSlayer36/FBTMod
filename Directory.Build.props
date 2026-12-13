@@ -4,6 +4,8 @@
     <RumblePath Condition="'$(RumblePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\RUMBLE</RumblePath>
     <Il2CppPath>$(RumblePath)\MelonLoader\Il2CppAssemblies</Il2CppPath>
     <ModsOutputPath>$(RumblePath)\Mods</ModsOutputPath>
+    <UserLibsOutputPath>$(RumblePath)\UserLibs</UserLibsOutputPath>
+    <RelaySourcePath Condition="'$(RelaySourcePath)' == ''">$(MSBuildThisFileDirectory)..\RumbleRelay\rumble-relay</RelaySourcePath>
   </PropertyGroup>
   
   <PropertyGroup>

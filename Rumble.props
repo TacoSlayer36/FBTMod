@@ -8,6 +8,10 @@
     <Reference Include="Il2CppInterop.Runtime">
       <HintPath>$(RumblePath)\MelonLoader\net6\Il2CppInterop.Runtime.dll</HintPath>
     </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(RumblePath)\MelonLoader\net6\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
 		<Reference Include="Il2Cppmscorlib">
 			<HintPath>$(Il2CppPath)\Il2Cppmscorlib.dll</HintPath>
 		</Reference>
@@ -71,8 +75,14 @@
 
 	<!-- Copies the built mod into RUMBLE\Mods; warns instead of failing while the game holds the file. -->
 	<Target Name="CopyToMods" AfterTargets="Build" Condition="'$(CopyToMods)' == 'true'">
+		<ItemGroup>
+			<RelayLibs Include="$(TargetDir)RumbleRelay.Client.dll;$(TargetDir)RumbleRelay.Protocol.dll" />
+			<RelayLibs Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'LiteNetLib'" />
+		</ItemGroup>
 		<Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModsOutputPath)" Retries="2" RetryDelayMilliseconds="500" ContinueOnError="true" />
 		<Message Importance="high" Text="Copied $(TargetName).dll to RUMBLE\Mods." />
+		<Copy SourceFiles="@(RelayLibs)" DestinationFolder="$(UserLibsOutputPath)" Retries="2" RetryDelayMilliseconds="500" ContinueOnError="true" Condition="'@(RelayLibs)' != ''" />
+		<Message Importance="high" Text="Copied @(RelayLibs->'%(Filename)%(Extension)', ', ') to RUMBLE\UserLibs." Condition="'@(RelayLibs)' != ''" />
 	</Target>
 
 </Project>

@@ -36,7 +36,24 @@ internal sealed class Settings
         UI.CreateButtonEntry(Category, "Clear Poses", "Clear Poses",
             "Clears all custom poses.",
             footPoses.ClearPoses);
+
+        RelayEnabled = Category.CreateEntry("FBT_RelayEnabled", true, "Share FBT With Others",
+            "Requires Restart.");
+        RelayHost = Category.CreateEntry("FBT_RelayHost", "145.241.205.4", "Relay Host",
+            "FBT relay server IP. Requires restart.");
+        RelayPort = Category.CreateEntry("FBT_RelayPort", 7777, "Relay Port",
+            "FBT relay server UDP Port. Requires restart.");
+        PhotonEventCode = Category.CreateEntry("FBT_PhotonEventCode", 177, "Photon Event Code",
+            "Photon event code. Requires restart.");
     }
+
+    public MelonPreferences_Entry<bool> RelayEnabled { get; }
+
+    public MelonPreferences_Entry<string> RelayHost { get; }
+
+    public MelonPreferences_Entry<int> RelayPort { get; }
+
+    public MelonPreferences_Entry<int> PhotonEventCode { get; }
 
     public MelonPreferences_Category Category { get; }
 }
