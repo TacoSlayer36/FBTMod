@@ -20,6 +20,13 @@ internal sealed class FootPoseService(CalibrationService calibration)
             return;
         }
 
+        if (!_calibration.RuntimeTrackerTransforms.ContainsKey(TrackerRole.LeftFoot) ||
+            !_calibration.RuntimeTrackerTransforms.ContainsKey(TrackerRole.RightFoot))
+        {
+            Logger.Warning("Cannot save foot pose without both foot trackers.");
+            return;
+        }
+
         _currentRecordedPose.Add(CreateFootPoseFromCurrentFeet());
     }
 

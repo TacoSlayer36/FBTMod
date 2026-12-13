@@ -1,6 +1,8 @@
+using FBTMod.IK;
 using FBTMod.Services;
 using Il2CppExitGames.Client.Photon;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Il2CppRUMBLE.Managers;
 using Il2CppPhoton.Pun;
 using Il2CppPhoton.Realtime;
 using RumbleRelay.Client;
@@ -20,13 +22,16 @@ internal interface INetworkingService
 }
 
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "Lives as long as the mod; the relay client is disposed in Shutdown (OnApplicationQuit).")]
-internal sealed class NetworkingService(CalibrationService calibration) : INetworkingService
+internal sealed class NetworkingService(CalibrationService calibration, EyeTrackingService eyeTracking) : INetworkingService
 {
     private const float SendInterval = 1f / 30f;
     private const float PruneInterval = 1f;
+    private const float StaleSeconds = 1f;
+    private const float Smoothing = 20f;
 
     private readonly CalibrationService _calibration = calibration;
-    private readonly Dictionary<int, RemoteBody> _bodies = [];
+    private readonly EyeTrackingService _eyeTracking = eyeTracking;
+    private readonly Dictionary<int, DrivenBody> _bodies = [];
     private readonly HashSet<int> _boundActors = [];
     private readonly List<int> _scratch = [];
     private readonly PoseFrame _outgoing = new();
@@ -91,12 +96,20 @@ internal sealed class NetworkingService(CalibrationService calibration) : INetwo
         _scratch.Clear();
         foreach (var (actor, body) in _bodies)
         {
-            if (!body.Apply(Time.deltaTime, Time.time))
+            if (!body.IsAlive || Time.time - body.LastReceived > StaleSeconds)
+            {
                 _scratch.Add(actor);
+                continue;
+            }
+
+            body.Apply(Time.deltaTime);
         }
 
         foreach (var actor in _scratch)
-            _bodies.Remove(actor);
+        {
+            if (_bodies.Remove(actor, out var body))
+                Release(body);
+        }
     }
 
     public void OnMapInitialized() => ReleaseBodies();
@@ -164,7 +177,9 @@ internal sealed class NetworkingService(CalibrationService calibration) : INetwo
 
     private void SendLocalPose()
     {
-        if (!_calibration.IsCalibrated || _calibration.IsCalibrating || !_fbt!.InRoom || _fbt.Members.Count == 0)
+        var sendBody = _calibration.IsCalibrated && !_calibration.IsCalibrating;
+        var eyes = _eyeTracking.IsRunning ? _eyeTracking.LocalET : null;
+        if ((!sendBody && eyes == null) || !_fbt!.InRoom || _fbt.Members.Count == 0)
             return;
         if (Time.time < _nextSend)
             return;
@@ -177,12 +192,19 @@ internal sealed class NetworkingService(CalibrationService calibration) : INetwo
         _outgoing.Mask = 0;
         foreach (var (role, slot) in PoseMapping.Roles)
         {
-            if (!_calibration.RuntimeTrackerTransforms.TryGetValue(role, out var pose))
+            if (!sendBody || !_calibration.RuntimeTrackerTransforms.TryGetValue(role, out var pose))
                 continue;
 
             var localPosition = root.InverseTransformPoint(pose.Position);
             var localRotation = RotationHelpers.ToLocalRotation(root, pose.Rotation);
             _outgoing.Set(slot, localPosition.ToNumerics(), localRotation.ToNumerics());
+        }
+
+        if (eyes != null)
+        {
+            var closed = new System.Numerics.Vector3(eyes.GetCloseAmount(), 0f, 0f);
+            _outgoing.Set(TrackerSlot.LeftEye, closed, eyes.GetLeftEyeRot().ToNumerics());
+            _outgoing.Set(TrackerSlot.RightEye, closed, eyes.GetRightEyeRot().ToNumerics());
         }
 
         if (_outgoing.Mask != 0)
@@ -191,15 +213,36 @@ internal sealed class NetworkingService(CalibrationService calibration) : INetwo
 
     private void OnBoundPose(int actorNumber, RemoteMember member, PoseFrame frame)
     {
-        if (!_bodies.TryGetValue(actorNumber, out var body))
+        if (!_bodies.TryGetValue(actorNumber, out var body) || !body.IsAlive)
         {
-            body = RemoteBody.TryCreate(actorNumber);
+            var controller = PlayerManager.instance?.GetPlayerByActorNo(actorNumber)?.Controller;
+            body = DrivenBody.TryCreate(controller, rootRelative: true, Smoothing);
             if (body == null)
                 return; // avatar not spawned yet
+
+            Logger.Debug($"FBT: driving body of Photon actor {actorNumber}");
             _bodies[actorNumber] = body;
         }
 
-        body.Receive(frame, Time.time);
+        body.BeginFrame(Time.time);
+        foreach (var (role, slot) in PoseMapping.Roles)
+        {
+            if (frame.Has(slot))
+                body.SetPose(role, frame.Positions[(int)slot].ToUnity(), frame.Rotations[(int)slot].ToUnity());
+        }
+
+        if (frame.Has(TrackerSlot.LeftEye) && frame.Has(TrackerSlot.RightEye))
+        {
+            var et = _eyeTracking.GetOrCreate(body.Controller, FBTType.Networked);
+            et.SetLeftEyeRot(frame.Rotations[(int)TrackerSlot.LeftEye].ToUnity());
+            et.SetRightEyeRot(frame.Rotations[(int)TrackerSlot.RightEye].ToUnity());
+            et.SetCloseAmount(Mathf.Clamp01(frame.Positions[(int)TrackerSlot.LeftEye].X));
+            et.Disabled = false;
+        }
+        else
+        {
+            _eyeTracking.Release(body.Controller);
+        }
     }
 
     private void ForgetDepartedActors()
@@ -220,15 +263,22 @@ internal sealed class NetworkingService(CalibrationService calibration) : INetwo
             _boundActors.Remove(actor);
             _fbt.ForgetPhotonActor(actor);
             if (_bodies.Remove(actor, out var body))
-                body.Release();
+                Release(body);
         }
     }
 
     private void ReleaseBodies()
     {
         foreach (var body in _bodies.Values)
-            body.Release();
+            Release(body);
         _bodies.Clear();
+    }
+
+    private void Release(DrivenBody body)
+    {
+        body.Release();
+        if (body.IsAlive)
+            _eyeTracking.Release(body.Controller);
     }
 
     private static byte[]? ReadPhotonByteArray(Il2CppSystem.Object? data)

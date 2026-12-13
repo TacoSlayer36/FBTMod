@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using FBTMod.IK;
 using FBTMod.Models;
 using FBTMod.Services;
 using Il2CppRUMBLE.Players;
@@ -10,20 +11,16 @@ internal static class ReplaySupport
 {
     private const float StaleSeconds = 0.25f;
 
-    private static readonly Dictionary<IntPtr, ReplayBody> Bodies = [];
-    private static readonly Dictionary<IntPtr, EyeTracking> AnimatedETMap = [];
+    private static readonly Dictionary<IntPtr, DrivenBody> Bodies = [];
 
+    private static CalibrationService? _calibration;
     private static EyeTrackingService? _eyeTracking;
 
-    internal static CalibrationService? Calibration { get; private set; }
-
-    internal static EyeTracking? LocalET => _eyeTracking?.LocalET;
-
-    internal static IEnumerable<EyeTracking> AnimatedETs => AnimatedETMap.Values;
+    internal static IEnumerable<EyeTracking> AnimatedETs => _eyeTracking?.Others(FBTType.Animated) ?? [];
 
     public static void TryRegister(CalibrationService calibration, EyeTrackingService eyeTracking)
     {
-        Calibration = calibration;
+        _calibration = calibration;
         _eyeTracking = eyeTracking;
 
         if (!AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "ReplayMod"))
@@ -49,12 +46,42 @@ internal static class ReplaySupport
         };
     }
 
+    internal static Dictionary<TrackerRole, TrackerPose>? GetBodyPoses(PlayerController controller)
+    {
+        if (controller == null)
+            return null;
+
+        if (controller.controllerType == ControllerType.Local)
+            return _calibration is { IsCalibrated: true, IsCalibrating: false } ? _calibration.RuntimeTrackerTransforms : null;
+
+        return DrivenBody.TryGet(controller, out var body) ? body.WorldPoses : null;
+    }
+
+    internal static EyeTracking? GetET(PlayerController controller)
+    {
+        if (controller == null || _eyeTracking == null)
+            return null;
+
+        if (controller.controllerType == ControllerType.Local)
+            return _eyeTracking.IsRunning ? _eyeTracking.LocalET : null;
+
+        return _eyeTracking.Find(controller);
+    }
+
     internal static void PlayBody(PlayerController controller, Dictionary<TrackerRole, TrackerPose> poses)
     {
         if (!Bodies.TryGetValue(controller.Pointer, out var body) || !body.IsAlive)
-            Bodies[controller.Pointer] = body = new ReplayBody(controller);
+        {
+            body = DrivenBody.TryCreate(controller, rootRelative: false, smoothing: 0f);
+            if (body == null)
+                return;
 
-        body.SetPoses(poses, Time.time);
+            Bodies[controller.Pointer] = body;
+        }
+
+        body.BeginFrame(Time.time);
+        foreach (var (role, pose) in poses)
+            body.SetPose(role, pose.Position, pose.Rotation);
     }
 
     internal static EyeTracking? GetAnimatedET(PlayerController controller)
@@ -62,15 +89,7 @@ internal static class ReplaySupport
         if (controller == null || _eyeTracking == null)
             return null;
 
-        if (!AnimatedETMap.TryGetValue(controller.Pointer, out var et))
-        {
-            AnimatedETMap[controller.Pointer] = et = new EyeTracking(controller, _eyeTracking)
-            {
-                Type = FBTType.Animated
-            };
-        }
-
-        return et;
+        return _eyeTracking.GetOrCreate(controller, FBTType.Animated);
     }
 
     public static void LateUpdate()
@@ -79,26 +98,14 @@ internal static class ReplaySupport
 
         foreach (var (key, body) in Bodies.ToList())
         {
-            if (!body.IsAlive || now - body.LastFrameTime > StaleSeconds)
+            if (!body.IsAlive || now - body.LastReceived > StaleSeconds)
             {
                 body.Release();
                 Bodies.Remove(key);
                 continue;
             }
 
-            body.Apply();
-        }
-
-        foreach (var (key, et) in AnimatedETMap.ToList())
-        {
-            if (et.Owner == null || et.Owner.WasCollected)
-            {
-                AnimatedETMap.Remove(key);
-                continue;
-            }
-
-            et.Update();
-            et.LateUpdate();
+            body.Apply(Time.deltaTime);
         }
     }
 
@@ -108,6 +115,6 @@ internal static class ReplaySupport
             body.Release();
 
         Bodies.Clear();
-        AnimatedETMap.Clear();
+        _eyeTracking?.ReleaseAll(FBTType.Animated);
     }
 }

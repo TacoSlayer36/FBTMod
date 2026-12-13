@@ -1,5 +1,6 @@
 using BuildSoft.OscCore;
 using Il2CppRUMBLE.Managers;
+using Il2CppRUMBLE.Players;
 using MelonLoader;
 using RumbleModdingAPI.RMAPI;
 using UnityEngine;
@@ -11,6 +12,8 @@ namespace FBTMod.Services;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "Lives as long as the mod; StopEyeTracking() disposes the server.")]
 internal sealed class EyeTrackingService
 {
+    private readonly Dictionary<IntPtr, EyeTracking> _others = [];
+
     private OscServer? _server;
     private Settings? _settings;
 
@@ -72,7 +75,42 @@ internal sealed class EyeTrackingService
 
     public void Update() => LocalET?.Update();
 
-    public void LateUpdate() => LocalET?.LateUpdate();
+    public void LateUpdate()
+    {
+        LocalET?.LateUpdate();
+
+        foreach (var (key, et) in _others.ToList())
+        {
+            if (et.Owner == null || et.Owner.WasCollected)
+            {
+                _others.Remove(key);
+                continue;
+            }
+
+            et.LateUpdate();
+        }
+    }
+
+    public EyeTracking GetOrCreate(PlayerController controller, FBTType type)
+    {
+        if (!_others.TryGetValue(controller.Pointer, out var et) || et.Type != type)
+            _others[controller.Pointer] = et = new EyeTracking(controller, this) { Type = type };
+
+        return et;
+    }
+
+    public EyeTracking? Find(PlayerController controller) =>
+        _others.TryGetValue(controller.Pointer, out var et) && !et.Disabled ? et : null;
+
+    public IEnumerable<EyeTracking> Others(FBTType type) => _others.Values.Where(et => et.Type == type);
+
+    public void Release(PlayerController controller) => _others.Remove(controller.Pointer);
+
+    public void ReleaseAll(FBTType type)
+    {
+        foreach (var (key, _) in _others.Where(o => o.Value.Type == type).ToList())
+            _others.Remove(key);
+    }
 
     public void StartEyeTracking()
     {

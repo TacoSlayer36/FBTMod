@@ -1,279 +1,540 @@
 using System.Collections;
+using FBTMod.Calibration;
 using FBTMod.IK;
 using FBTMod.Models;
+using Il2CppRUMBLE.Players;
 using MelonLoader;
 using RumbleModdingAPI.RMAPI;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace FBTMod.Services;
 
+internal readonly record struct SyntheticKnee(TrackerRole Knee, TrackerRole Foot, Vector3 FootForwardLocal, Quaternion KneeFromFoot);
+
 internal sealed class CalibrationService(OpenVrService openVr, SkeletonService skeleton)
 {
+    private const float TriggerThreshold = 0.75f;
+
+    private const float SampleSeconds = 0.6f;
+
+    private const float MaxStillDeviation = 0.03f;
+
+    private const float HeadToEyesForward = 0.08f;
+
+    private const float KneeTrackerForward = 0.08f;
+    private const float FootTrackerForward = 0.05f;
+
+    private const float KneeHintForward = 0.15f;
+
+    private const float AlignmentMinimumDegrees = 2f;
+    private const float AlignmentMinimumOffset = 0.01f;
+
+    private const float HeightMismatchWarning = 0.12f;
+
+    private static readonly (TrackerRole Foot, TrackerRole Knee)[] Legs =
+    [
+        (TrackerRole.LeftFoot, TrackerRole.LeftKnee),
+        (TrackerRole.RightFoot, TrackerRole.RightKnee)
+    ];
+
     private readonly OpenVrService _openVr = openVr;
     private readonly SkeletonService _skeleton = skeleton;
+    private readonly PoseSampler _sampler = new();
+    private readonly Dictionary<TrackerRole, Vector3> _forwardLocal = [];
+    private readonly Dictionary<TrackerRole, Quaternion> _kneeFromFoot = [];
+    private readonly List<SyntheticKnee> _syntheticKnees = [];
+
+    private PlayerController? _attachedController;
+    private GameObject? _pelvisTarget;
+    private GameObject? _chestGoal;
+    private Quaternion _alignmentRotation = Quaternion.identity;
+    private Vector3 _alignmentOffset;
+    private bool _cancelRequested;
 
     public bool IsCalibrated { get; private set; }
+
     public bool IsCalibrating { get; private set; }
 
     public Dictionary<TrackerRole, TrackerCalibration> TrackerOffsets { get; } = [];
     public Dictionary<TrackerRole, TrackerPose> RuntimeTrackerTransforms { get; private set; } = [];
+    public IReadOnlyList<SyntheticKnee> SyntheticKnees => _syntheticKnees;
+
+    public Transform? PelvisTarget { get; private set; }
+
+    public Transform? ChestGoal { get; private set; }
+
+    public Vector3 ChestForwardLocal { get; private set; } = Vector3.forward;
+
+    public IntPtr AttachedVrik { get; private set; }
 
     public LegIKSolver? LeftLegSolver { get; private set; }
     public LegIKSolver? RightLegSolver { get; private set; }
 
     public void Reset()
     {
+        _cancelRequested = IsCalibrating;
+
         TrackerOffsets.Clear();
-        RuntimeTrackerTransforms.Clear();
+        _forwardLocal.Clear();
+        _kneeFromFoot.Clear();
+        _alignmentRotation = Quaternion.identity;
+        _alignmentOffset = Vector3.zero;
+        _openVr.ResetAlignment();
+        Detach();
+    }
 
-        IsCalibrating = false;
-        IsCalibrated = false;
-
-        LeftLegSolver = null;
-        RightLegSolver = null;
+    public void OnMapChanged()
+    {
+        _cancelRequested = IsCalibrating;
+        Detach();
     }
 
     public void StartCalibration()
     {
-        if (!IsCalibrating)
-            MelonCoroutines.Start(Calibration());
+        if (IsCalibrating)
+        {
+            _cancelRequested = true;
+            Logger.Info("Calibration cancelled.");
+            return;
+        }
+
+        if (!_openVr.IsInitialized)
+        {
+            Logger.Error("Cannot calibrate: OpenVR isn't running, so no trackers can be read. Check SteamVR is running and see the log from startup.");
+            return;
+        }
+
+        MelonCoroutines.Start(Calibration());
     }
+
+    public void EnsureAttached()
+    {
+        if (IsCalibrating || TrackerOffsets.Count == 0)
+            return;
+
+        var controller = FbtMod.LocalPlayer?.Controller;
+
+        if (controller == null)
+        {
+            Detach();
+            return;
+        }
+
+        if (IsCalibrated && _attachedController != null && _attachedController.Pointer == controller.Pointer)
+            return;
+
+        Attach(controller);
+    }
+
+    private void Detach()
+    {
+        if (IsCalibrated && _attachedController != null && !_attachedController.WasCollected)
+        {
+            VrikLegs.SetEnabled(_attachedController, true);
+            VrikLegs.SetBodyTargets(_attachedController, null, null);
+        }
+
+        IsCalibrated = false;
+        AttachedVrik = IntPtr.Zero;
+        PelvisTarget = null;
+        ChestGoal = null;
+        LeftLegSolver = null;
+        RightLegSolver = null;
+        _attachedController = null;
+        _syntheticKnees.Clear();
+        RuntimeTrackerTransforms = [];
+    }
+
+    private static bool AreBothTriggersPressed() =>
+        Calls.ControllerMap.LeftController.GetTrigger() > TriggerThreshold &&
+        Calls.ControllerMap.RightController.GetTrigger() > TriggerThreshold;
 
     private IEnumerator Calibration()
     {
-        static bool AreBothTriggersPressed()
-        {
-            return Calls.ControllerMap.LeftController.GetTrigger() > 0.75f &&
-                   Calls.ControllerMap.RightController.GetTrigger() > 0.75f;
-        }
+        var controller = FbtMod.LocalPlayer?.Controller;
+
+        if (controller == null)
+            yield break;
 
         IsCalibrating = true;
-        IsCalibrated = false;
+        _cancelRequested = false;
+
+        Detach();
+        _openVr.ResetAlignment();
 
         _skeleton.EnsureReferenceSkeleton();
+        _skeleton.ToggleTPose(controller, true);
 
-        _skeleton.ToggleTPose(FbtMod.LocalPlayer.Controller, true);
+        Logger.Info("Calibration: stand in T-pose, hold both triggers until it finishes. Press Calibrate again to cancel.");
 
         yield return null;
 
-        while (AreBothTriggersPressed())
-            yield return null;
+        var succeeded = false;
 
-        while (!AreBothTriggersPressed())
-            yield return null;
-
-        // Player is (hopefully) matching T-Pose, calibrate.
-
-        CreateCalibrationTargets();
-
-        if (!AssignNearestTrackers())
+        while (!succeeded && !_cancelRequested && controller != null)
         {
-            _skeleton.ToggleTPose(FbtMod.LocalPlayer.Controller, false);
-            IsCalibrating = false;
-            yield break;
-        }
+            while (AreBothTriggersPressed() && !_cancelRequested)
+                yield return null;
 
-        if (!CreateLegSolvers())
-        {
-            _skeleton.ToggleTPose(FbtMod.LocalPlayer.Controller, false);
-            IsCalibrating = false;
-            yield break;
-        }
+            while (!AreBothTriggersPressed() && !_cancelRequested)
+                yield return null;
 
-        _skeleton.ToggleTPose(FbtMod.LocalPlayer.Controller, false);
+            if (_cancelRequested || controller == null)
+                break;
 
-        VrikLegs.SetEnabled(FbtMod.LocalPlayer.Controller, false);
+            var origin = FbtMod.TrackingOrigin(controller);
+            var gameHeadset = controller.PlayerVR.Headset;
+            var start = Time.time;
+            _sampler.Clear();
 
-        IsCalibrating = false;
-        IsCalibrated = true;
-    }
-
-    // Builds target calibration points based on the current pose of the player (should be T-Pose when ran)
-    private void CreateCalibrationTargets()
-    {
-        var animator = FbtMod.LocalPlayer.Controller.PlayerAnimator.animator;
-
-        var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
-        var chest = animator.GetBoneTransform(HumanBodyBones.Chest);
-
-        var leftLowerLeg = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
-        var rightLowerLeg = animator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
-        var leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
-        var rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
-
-        var bendForward = animator.transform.forward;
-
-        var hipTarget = new TrackerPose
-        {
-            Position = hips.position,
-            Rotation = hips.rotation
-        };
-
-        var chestTarget = new TrackerPose
-        {
-            Position = chest.position,
-            Rotation = chest.rotation
-        };
-
-        var leftKneeTarget = new TrackerPose
-        {
-            Position = leftLowerLeg.position + (bendForward * 0.05f),
-            Rotation = leftLowerLeg.rotation
-        };
-
-        var rightKneeTarget = new TrackerPose
-        {
-            Position = rightLowerLeg.position + (bendForward * 0.05f),
-            Rotation = rightLowerLeg.rotation
-        };
-
-        var leftFootTarget = new TrackerPose
-        {
-            Position = leftFoot.position,
-            Rotation = leftFoot.rotation
-        };
-
-        var rightFootTarget = new TrackerPose
-        {
-            Position = rightFoot.position,
-            Rotation = rightFoot.rotation
-        };
-
-        RuntimeTrackerTransforms = new Dictionary<TrackerRole, TrackerPose>()
-        {
-            { TrackerRole.Chest, chestTarget },
-            { TrackerRole.Hips, hipTarget },
-            { TrackerRole.LeftFoot, leftFootTarget },
-            { TrackerRole.RightFoot, rightFootTarget },
-            { TrackerRole.LeftKnee, leftKneeTarget },
-            { TrackerRole.RightKnee, rightKneeTarget }
-        };
-    }
-
-    private bool AssignNearestTrackers()
-    {
-        TrackerOffsets.Clear();
-
-        var trackers = _openVr.Trackers;
-        var root = FbtMod.LocalPlayer.Controller.PlayerVR.transform;
-        var available = trackers.Keys.ToList();
-
-        if (available.Count < 6)
-        {
-            Logger.Error($"Not enough trackers for full calibration. Found {trackers.Count}, expected 6.");
-            return false;
-        }
-
-        foreach (var pair in RuntimeTrackerTransforms)
-        {
-            var role = pair.Key;
-            var target = pair.Value;
-
-            uint bestIndex = 0;
-            var bestDistance = float.MaxValue;
-            var found = false;
-
-            foreach (var index in available)
+            while (AreBothTriggersPressed() && !_cancelRequested && Time.time - start < SampleSeconds)
             {
-                var dist = Vector3.Distance(trackers[index].Position, target.Position);
+                if (_openVr.Hmd is { } hmd)
+                    _sampler.Add(origin, _openVr.Trackers, hmd, gameHeadset?.Transform);
 
-                if (dist < bestDistance)
-                {
-                    bestDistance = dist;
-                    bestIndex = index;
-                    found = true;
-                }
+                yield return null;
             }
 
-            if (!found)
+            if (_cancelRequested || controller == null)
+                break;
+
+            if (Time.time - start >= SampleSeconds && _sampler.SampleCount == 0)
             {
-                Logger.Warning($"Could not find tracker for {role}.");
+                Logger.Warning("Calibration: SteamVR gave no valid headset pose while measuring. Check the headset is tracking in SteamVR.");
                 continue;
             }
 
-            available.Remove(bestIndex);
-
-            var localTrackerPos = root.InverseTransformPoint(trackers[bestIndex].Position);
-            var localTargetPos = root.InverseTransformPoint(target.Position);
-
-            var localTrackerRot = RotationHelpers.ToLocalRotation(root, trackers[bestIndex].Rotation);
-            var localTargetRot = RotationHelpers.ToLocalRotation(root, target.Rotation);
-
-            TrackerOffsets[role] = new TrackerCalibration
+            if (Time.time - start < SampleSeconds)
             {
-                DeviceIndex = bestIndex,
+                Logger.Warning("Calibration: triggers released too early. Hold them until calibration finishes.");
+                continue;
+            }
+
+            var deviation = _sampler.MaxTrackerDeviation();
+
+            if (deviation > MaxStillDeviation)
+            {
+                Logger.Warning($"Calibration: you moved {deviation * 100f:F0} cm while it was measuring. Hold still and try again.");
+                continue;
+            }
+
+            succeeded = TryCalibrate(controller);
+
+            if (!succeeded)
+                Logger.Warning("Calibration: try again, or press Calibrate to cancel.");
+        }
+
+        if (controller != null)
+            _skeleton.ToggleTPose(controller, false);
+
+        IsCalibrating = false;
+
+        EnsureAttached();
+    }
+
+    private bool TryCalibrate(PlayerController controller)
+    {
+        var origin = FbtMod.TrackingOrigin(controller);
+        var rawTrackers = _sampler.AverageTrackersLocal();
+
+        if (rawTrackers.Count == 0)
+        {
+            Logger.Error("Calibration failed: no trackers were found with a valid pose.");
+            return false;
+        }
+
+        var rawHmd = _sampler.AverageHmdLocal();
+        var (alignmentRotation, alignmentOffset) = MeasureAlignment(rawHmd, _sampler.AverageGameHeadsetLocal());
+
+        TrackerPose ToWorld(TrackerPose raw)
+        {
+            return new TrackerPose
+            {
+                Position = origin.TransformPoint((alignmentRotation * raw.Position) + alignmentOffset),
+                Rotation = origin.rotation * (alignmentRotation * raw.Rotation)
+            };
+        }
+
+        var trackers = rawTrackers.ToDictionary(t => t.Key, t => ToWorld(t.Value));
+        var hmd = ToWorld(rawHmd);
+        var animator = controller.PlayerAnimator.animator;
+        var avatarRoot = animator.transform;
+        var head = animator.GetBoneTransform(HumanBodyBones.Head);
+
+        var floorY = origin.position.y;
+
+        var gameFloorY = GameFloorY(controller, hmd.Position, avatarRoot.position.y);
+        var heading = BodyFrame.HeadsetHeading(hmd.Rotation);
+
+        var user = BodyFrame.Create(hmd.Position, floorY, heading);
+        var userInGame = BodyFrame.Create(hmd.Position, gameFloorY, heading);
+
+        Logger.Info($"SteamVR floor y={floorY:F3}, game floor y={gameFloorY:F3} ({(gameFloorY - floorY) * 100f:+0;-0;0} cm).");
+
+        var avatarForward = new Vector3(avatarRoot.forward.x, 0f, avatarRoot.forward.z).normalized;
+        var avatar = BodyFrame.Create(head.position + (avatarForward * HeadToEyesForward), avatarRoot.position.y, avatarForward);
+
+        WarnOnHeightMismatch(hmd.Position.y - floorY, head.position.y - avatarRoot.position.y);
+
+        var bones = BodyBones(animator);
+
+        var expected = new Dictionary<TrackerRole, Vector3>();
+
+        foreach (var (role, bone) in bones)
+        {
+            var position = avatar.MapPointTo(user, bone.position);
+
+            if (role is TrackerRole.LeftKnee or TrackerRole.RightKnee)
+                position += user.Forward * KneeTrackerForward;
+            else if (role is TrackerRole.LeftFoot or TrackerRole.RightFoot)
+                position += user.Forward * FootTrackerForward;
+
+            expected[role] = position;
+        }
+
+        var assignment = TrackerAssigner.Assign(expected, trackers, user);
+
+        if (assignment.Count == 0)
+        {
+            Logger.Error($"Calibration failed: no tracker was within {TrackerAssigner.MaxDistance * 100f:F0} cm of where a body part should be. Stand where the avatar is and face forward.");
+            return false;
+        }
+
+        var offsets = new Dictionary<TrackerRole, TrackerCalibration>();
+        var forwardLocal = new Dictionary<TrackerRole, Vector3>();
+        var kneeFromFoot = new Dictionary<TrackerRole, Quaternion>();
+
+        foreach (var (role, index) in assignment)
+        {
+            var tracker = trackers[index];
+            var target = Target(role, bones[role], tracker, avatar, userInGame);
+            var inverse = Quaternion.Inverse(tracker.Rotation);
+
+            offsets[role] = new TrackerCalibration
+            {
+                DeviceIndex = index,
                 Offset = new TrackerPose
                 {
-                    Position = localTargetPos - localTrackerPos,
-                    Rotation = Quaternion.Inverse(localTrackerRot) * localTargetRot
+                    Position = inverse * (target.Position - tracker.Position),
+                    Rotation = inverse * target.Rotation
                 }
             };
 
-            Logger.Info($"{role} assigned to tracker {bestIndex}, distance {bestDistance:F3}");
+            if (role is TrackerRole.LeftFoot or TrackerRole.RightFoot or TrackerRole.Chest)
+                forwardLocal[role] = Quaternion.Inverse(target.Rotation) * user.Forward;
+
+            var shin = role switch
+            {
+                TrackerRole.LeftFoot => TrackerRole.LeftKnee,
+                TrackerRole.RightFoot => TrackerRole.RightKnee,
+                _ => TrackerRole.Unassigned
+            };
+
+            if (shin != TrackerRole.Unassigned && bones.TryGetValue(shin, out var shinBone))
+                kneeFromFoot[role] = Quaternion.Inverse(target.Rotation) * avatar.MapRotationTo(userInGame, shinBone.rotation);
+
+            Logger.Info($"{role} -> tracker {index}, {Vector3.Distance(tracker.Position, expected[role]) * 100f:F0} cm from expected.");
         }
 
-        var hasMinimum =
-            TrackerOffsets.ContainsKey(TrackerRole.Hips) &&
-            TrackerOffsets.ContainsKey(TrackerRole.Chest) &&
-            TrackerOffsets.ContainsKey(TrackerRole.LeftFoot) &&
-            TrackerOffsets.ContainsKey(TrackerRole.RightFoot) &&
-            TrackerOffsets.ContainsKey(TrackerRole.LeftKnee) &&
-            TrackerOffsets.ContainsKey(TrackerRole.RightKnee);
+        foreach (var role in bones.Keys.Where(r => !assignment.ContainsKey(r)))
+            Logger.Info($"{role}: no tracker.");
 
-        if (!hasMinimum)
-        {
-            Logger.Error("Calibration failed: missing required trackers.");
-            return false;
-        }
+        if (trackers.Count > assignment.Count)
+            Logger.Warning($"{trackers.Count - assignment.Count} tracker(s) were not near any body part and were left unused.");
 
+        TrackerOffsets.Clear();
+        foreach (var (role, calibration) in offsets)
+            TrackerOffsets[role] = calibration;
+
+        _forwardLocal.Clear();
+        foreach (var (role, forward) in forwardLocal)
+            _forwardLocal[role] = forward;
+
+        _kneeFromFoot.Clear();
+        foreach (var (role, rotation) in kneeFromFoot)
+            _kneeFromFoot[role] = rotation;
+
+        _alignmentRotation = alignmentRotation;
+        _alignmentOffset = alignmentOffset;
+
+        Logger.Info($"Calibration complete: {offsets.Count} of {bones.Count} body parts tracked.");
         return true;
     }
 
-    private bool CreateLegSolvers()
+    private static TrackerPose Target(TrackerRole role, Transform bone, TrackerPose tracker, BodyFrame avatar, BodyFrame user)
     {
-        var animator = FbtMod.LocalPlayer.Controller.PlayerAnimator.animator;
+        var mapped = avatar.MapPointTo(user, bone.position);
+        var rotation = avatar.MapRotationTo(user, bone.rotation);
 
-        var leftUpperLeg = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
-        var leftLowerLeg = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
-        var leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
-
-        var rightUpperLeg = animator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
-        var rightLowerLeg = animator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
-        var rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
-
-        if (!RuntimeTrackerTransforms.TryGetValue(TrackerRole.LeftFoot, out var leftFootTarget) ||
-            !RuntimeTrackerTransforms.TryGetValue(TrackerRole.RightFoot, out var rightFootTarget) ||
-            !RuntimeTrackerTransforms.TryGetValue(TrackerRole.LeftKnee, out var leftKneeHint) ||
-            !RuntimeTrackerTransforms.TryGetValue(TrackerRole.RightKnee, out var rightKneeHint))
+        var position = role switch
         {
-            Logger.Error("Could not create custom leg solvers. Missing FBT targets.");
-            return false;
+            TrackerRole.LeftFoot or TrackerRole.RightFoot =>
+                new Vector3(tracker.Position.x, mapped.y, tracker.Position.z) - (user.Forward * FootTrackerForward),
+
+            TrackerRole.LeftKnee or TrackerRole.RightKnee =>
+                tracker.Position + (user.Forward * KneeHintForward),
+
+            _ => mapped
+        };
+
+        return new TrackerPose { Position = position, Rotation = rotation };
+    }
+
+    private static Dictionary<TrackerRole, Transform> BodyBones(Animator animator)
+    {
+        // Unity's null check, not ??, which would miss a destroyed bone.
+        var chest = animator.GetBoneTransform(HumanBodyBones.Chest);
+        if (chest == null)
+            chest = animator.GetBoneTransform(HumanBodyBones.Spine);
+
+        var bones = new Dictionary<TrackerRole, Transform>
+        {
+            [TrackerRole.Hips] = animator.GetBoneTransform(HumanBodyBones.Hips),
+            [TrackerRole.Chest] = chest,
+            [TrackerRole.LeftKnee] = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg),
+            [TrackerRole.RightKnee] = animator.GetBoneTransform(HumanBodyBones.RightLowerLeg),
+            [TrackerRole.LeftFoot] = animator.GetBoneTransform(HumanBodyBones.LeftFoot),
+            [TrackerRole.RightFoot] = animator.GetBoneTransform(HumanBodyBones.RightFoot)
+        };
+
+        foreach (var role in bones.Where(b => b.Value == null).Select(b => b.Key).ToList())
+            bones.Remove(role);
+
+        return bones;
+    }
+
+    private static (Quaternion Rotation, Vector3 Offset) MeasureAlignment(TrackerPose steamVr, TrackerPose? game)
+    {
+        if (game == null)
+        {
+            Logger.Warning("Couldn't read the game's headset; assuming SteamVR and the game share a tracking space.");
+            return (Quaternion.identity, Vector3.zero);
         }
 
-        var defaultBendDir = animator.transform.forward;
+        var angle = Vector3.SignedAngle(
+            BodyFrame.HeadsetHeading(steamVr.Rotation), BodyFrame.HeadsetHeading(game.Rotation), Vector3.up);
 
-        LeftLegSolver = new LegIKSolver(
-            leftUpperLeg,
-            leftLowerLeg,
-            leftFoot,
-            leftFootTarget,
-            leftKneeHint,
-            defaultBendDir
-        );
+        var rotation = Mathf.Abs(angle) < AlignmentMinimumDegrees ? Quaternion.identity : Quaternion.AngleAxis(angle, Vector3.up);
+        var offset = game.Position - (rotation * steamVr.Position);
 
-        RightLegSolver = new LegIKSolver(
-            rightUpperLeg,
-            rightLowerLeg,
-            rightFoot,
-            rightFootTarget,
-            rightKneeHint,
-            defaultBendDir
-        );
+        if (offset.magnitude < AlignmentMinimumOffset)
+            offset = Vector3.zero;
 
-        LeftLegSolver.Weight = 1f;
-        RightLegSolver.Weight = 1f;
+        Logger.Info($"SteamVR to game: {angle:F1} deg, offset ({offset.x * 100f:F1}, {offset.y * 100f:F1}, {offset.z * 100f:F1}) cm.");
+        return (rotation, offset);
+    }
 
-        Logger.Info("Leg solvers created.");
-        return true;
+    private static float GameFloorY(PlayerController controller, Vector3 headPosition, float fallback)
+    {
+        const float minimumBelowHead = 0.5f;
+        const float maxDistance = 4f;
+
+        var best = float.NegativeInfinity;
+        var hits = Physics.RaycastAll(headPosition, Vector3.down, maxDistance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+
+        foreach (var hit in hits)
+        {
+            if (hit.collider == null || hit.collider.transform.IsChildOf(controller.transform))
+                continue;
+
+            if (hit.point.y < headPosition.y - minimumBelowHead && hit.point.y > best)
+                best = hit.point.y;
+        }
+
+        if (float.IsNegativeInfinity(best))
+        {
+            Logger.Warning("Couldn't find the ground under you; using the avatar's feet as the floor.");
+            return fallback;
+        }
+
+        return best;
+    }
+
+    private static void WarnOnHeightMismatch(float userHeadHeight, float avatarHeadHeight)
+    {
+        if (avatarHeadHeight <= 0f)
+            return;
+
+        var ratio = userHeadHeight / avatarHeadHeight;
+
+        Logger.Info($"Headset height {userHeadHeight:F2} m, avatar head height {avatarHeadHeight:F2} m.");
+
+        if (userHeadHeight < 1f)
+            Logger.Warning("Your headset is under 1 m from the floor. Stand up straight, or fix the floor height in SteamVR room setup.");
+        else if (Mathf.Abs(ratio - 1f) > HeightMismatchWarning)
+            Logger.Warning($"The avatar is {Mathf.Abs(ratio - 1f) * 100f:F0}% {(ratio > 1f ? "shorter" : "taller")} than you. Redo RUMBLE's height measurement so the tracked body lines up.");
+    }
+
+    private void Attach(PlayerController controller)
+    {
+        Detach();
+
+        _openVr.AlignmentRotation = _alignmentRotation;
+        _openVr.AlignmentOffset = _alignmentOffset;
+
+        var animator = controller.PlayerAnimator.animator;
+        var runtime = new Dictionary<TrackerRole, TrackerPose>();
+
+        foreach (var role in TrackerOffsets.Keys)
+            runtime[role] = new TrackerPose { Rotation = Quaternion.identity };
+
+        foreach (var (foot, knee) in Legs)
+        {
+            if (runtime.ContainsKey(foot) && !runtime.ContainsKey(knee) && _forwardLocal.TryGetValue(foot, out var forward))
+            {
+                runtime[knee] = new TrackerPose { Rotation = Quaternion.identity };
+                var kneeRotation = _kneeFromFoot.TryGetValue(foot, out var fromFoot) ? fromFoot : Quaternion.identity;
+                _syntheticKnees.Add(new SyntheticKnee(knee, foot, forward, kneeRotation));
+            }
+        }
+
+        RuntimeTrackerTransforms = runtime;
+
+        LeftLegSolver = CreateLegSolver(animator, HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot,
+            TrackerRole.LeftFoot, TrackerRole.LeftKnee);
+        RightLegSolver = CreateLegSolver(animator, HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot,
+            TrackerRole.RightFoot, TrackerRole.RightKnee);
+
+        VrikLegs.SetEnabled(controller, LeftLegSolver == null, RightLegSolver == null);
+
+        PelvisTarget = runtime.ContainsKey(TrackerRole.Hips) ? VrikTarget(ref _pelvisTarget, "FBT_PelvisTarget") : null;
+        ChestGoal = runtime.ContainsKey(TrackerRole.Chest) ? VrikTarget(ref _chestGoal, "FBT_ChestGoal") : null;
+        ChestForwardLocal = _forwardLocal.TryGetValue(TrackerRole.Chest, out var chestForward) ? chestForward : Vector3.forward;
+        VrikLegs.SetBodyTargets(controller, PelvisTarget, ChestGoal);
+
+        _attachedController = controller;
+        AttachedVrik = controller.PlayerIK.VrIK.Pointer;
+        IsCalibrated = true;
+    }
+
+    private static Transform VrikTarget(ref GameObject? holder, string name)
+    {
+        if (holder == null)
+        {
+            holder = new GameObject(name);
+            Object.DontDestroyOnLoad(holder);
+        }
+
+        return holder.transform;
+    }
+
+    private LegIKSolver? CreateLegSolver(Animator animator, HumanBodyBones upper, HumanBodyBones lower, HumanBodyBones foot,
+        TrackerRole footRole, TrackerRole kneeRole)
+    {
+        if (!RuntimeTrackerTransforms.TryGetValue(footRole, out var footTarget) ||
+            !RuntimeTrackerTransforms.TryGetValue(kneeRole, out var kneeHint))
+            return null;
+
+        return new LegIKSolver(
+            animator.GetBoneTransform(upper),
+            animator.GetBoneTransform(lower),
+            animator.GetBoneTransform(foot),
+            footTarget,
+            kneeHint,
+            animator.transform.forward)
+        {
+            Weight = 1f
+        };
     }
 }
