@@ -51,6 +51,8 @@ public class FbtMod : MelonMod
 
         VrikSolverPatch.Solving += OnVrikSolving;
         VrikSolverPatch.Solved += OnVrikSolved;
+        VrikSolverPatch.Solving += DrivenBody.OnVrikSolving;
+        VrikSolverPatch.Solved += DrivenBody.OnVrikSolved;
 
         _openVr.Initialize();
         _networking.Start(settings);
