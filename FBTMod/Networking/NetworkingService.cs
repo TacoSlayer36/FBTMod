@@ -7,6 +7,7 @@ using Il2CppPhoton.Pun;
 using Il2CppPhoton.Realtime;
 using RumbleRelay.Client;
 using RumbleRelay.Protocol;
+using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace FBTMod.Networking;
@@ -29,6 +30,8 @@ internal sealed class NetworkingService(CalibrationService calibration, EyeTrack
     private const float StaleSeconds = 1f;
     private const float Smoothing = 20f;
 
+    private static readonly Regex RichText = new("<[^>]*>", RegexOptions.Compiled);
+
     private readonly CalibrationService _calibration = calibration;
     private readonly EyeTrackingService _eyeTracking = eyeTracking;
     private readonly Dictionary<int, DrivenBody> _bodies = [];
@@ -42,6 +45,7 @@ internal sealed class NetworkingService(CalibrationService calibration, EyeTrack
     private string? _photonRoom;
     private float _nextSend;
     private float _nextPrune;
+    private bool _connectRequested;
 
     public static NetworkingService? Instance { get; private set; } // For harmony to bind PhotonCachedEvent
 
@@ -65,7 +69,6 @@ internal sealed class NetworkingService(CalibrationService calibration, EyeTrack
         _fbt = _relay.Register(new FbtClient());
         _fbt.LocalBindingReady += _ => PublishRemoteIdentifier();
         _fbt.BoundPoseReceived += OnBoundPose;
-        _relay.Connect();
 
         Instance = this;
         Logger.Info($"FBT sharing on: relay {settings.RelayHost.Value}:{settings.RelayPort.Value}, Photon event {_eventCode}.");
@@ -75,6 +78,15 @@ internal sealed class NetworkingService(CalibrationService calibration, EyeTrack
     {
         if (_relay == null || _fbt == null)
             return;
+
+        if (!_connectRequested)
+        {
+            // Wait for the username before logging in.
+            if (LocalName().Length == 0 && !PhotonNetwork.InRoom)
+                return;
+            _connectRequested = true;
+            _relay.Connect();
+        }
 
         _relay.Poll();
         FollowPhotonRoom();
@@ -294,7 +306,8 @@ internal sealed class NetworkingService(CalibrationService calibration, EyeTrack
     {
         try
         {
-            return FbtMod.LocalPlayer?.Data?.GeneralData?.PublicUsername ?? "";
+            var name = FbtMod.LocalPlayer?.Data?.GeneralData?.PublicUsername;
+            return string.IsNullOrWhiteSpace(name) ? "" : RichText.Replace(name, "").Trim();
         }
         catch (NullReferenceException)
         {

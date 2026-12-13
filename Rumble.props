@@ -74,6 +74,7 @@
     <Reference Include="ReplayMod">
       <HintPath>$(ReplayModPath)</HintPath>
       <Private>false</Private>
+      <Aliases>ReplayModApi</Aliases>
     </Reference>
 	</ItemGroup>
 

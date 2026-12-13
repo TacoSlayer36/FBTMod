@@ -21,6 +21,7 @@ internal sealed class SkeletonService
 
         _referenceSkeleton = Object.Instantiate(visuals.GetChild(1).gameObject).transform;
         _referenceSkeleton.name = "FBT_ReferenceSkeleton";
+        _referenceSkeleton.gameObject.SetActive(false);
         Object.DontDestroyOnLoad(_referenceSkeleton.gameObject);
     }
 

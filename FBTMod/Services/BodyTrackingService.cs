@@ -78,10 +78,29 @@ internal sealed class BodyTrackingService(OpenVrService openVr, CalibrationServi
         var runtime = _calibration.RuntimeTrackerTransforms;
 
         if (_calibration.PelvisTarget != null && runtime.TryGetValue(TrackerRole.Hips, out var hips))
+        {
             _calibration.PelvisTarget.SetPositionAndRotation(hips.Position, hips.Rotation);
+            FollowHips(hips);
+        }
 
         if (_calibration.ChestGoal != null && runtime.TryGetValue(TrackerRole.Chest, out var chest))
             _calibration.ChestGoal.position = chest.Position + (chest.Rotation * _calibration.ChestForwardLocal * ChestGoalDistance);
+    }
+
+    private void FollowHips(TrackerPose hips)
+    {
+        var root = _calibration.VrikRoot;
+        if (root == null)
+            return;
+
+        var forward = hips.Rotation * _calibration.HipsForwardLocal;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.01f)
+            return; // lying down: keep the last heading
+
+        root.SetPositionAndRotation(
+            new Vector3(hips.Position.x, root.position.y, hips.Position.z),
+            Quaternion.LookRotation(forward, Vector3.up));
     }
 
     public void SolveLegs()

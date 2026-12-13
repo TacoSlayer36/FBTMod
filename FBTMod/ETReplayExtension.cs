@@ -1,10 +1,11 @@
+extern alias ReplayModApi;
+
 using FBTMod.Replay;
-using Il2CppRUMBLE.Players;
 using MelonLoader;
-using ReplayMod;
-using ReplayMod.Replay;
-using ReplayMod.Replay.Serialization;
+using ReplayModApi::ReplayMod.Replay;
+using ReplayModApi::ReplayMod.Replay.Serialization;
 using UnityEngine;
+using ReplayMod = ReplayModApi::ReplayMod;
 
 namespace FBTMod;
 
@@ -39,9 +40,7 @@ internal static class ETReplayExtension
                 var player = ReplayMod.Core.Main.Recording.RecordedPlayers[i];
                 if (player == null) continue;
 
-                if (player.Controller.controllerType != ControllerType.Local) continue;
-
-                var ET = ReplaySupport.LocalET;
+                var ET = ReplaySupport.GetET(player.Controller);
                 if (ET == null || ET.Disabled || ET.Type is FBTType.None) continue;
 
                 newDatas[i] = new PlayerETData

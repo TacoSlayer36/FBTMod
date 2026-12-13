@@ -73,7 +73,13 @@ internal sealed class EyeTrackingService
         GlobalInit = true;
     }
 
-    public void Update() => LocalET?.Update();
+    public void Update()
+    {
+        var head = LocalET?.Owner?.PlayerVR?.headset?.Transform;
+        if (head == null) return;
+
+        LocalET!.Update();
+    }
 
     public void LateUpdate()
     {

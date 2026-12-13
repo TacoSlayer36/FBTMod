@@ -1,9 +1,12 @@
+extern alias ReplayModApi;
+
 using System.Runtime.CompilerServices;
 using FBTMod.IK;
 using FBTMod.Models;
 using FBTMod.Services;
 using Il2CppRUMBLE.Players;
 using UnityEngine;
+using ReplayMod = ReplayModApi::ReplayMod;
 
 namespace FBTMod.Replay;
 

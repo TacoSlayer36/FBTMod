@@ -32,6 +32,9 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
 
     private const float HeightMismatchWarning = 0.12f;
 
+    private const float MinimumArmSpan = 0.8f;
+    private const float MaxHandHeadingDifference = 45f;
+
     private static readonly (TrackerRole Foot, TrackerRole Knee)[] Legs =
     [
         (TrackerRole.LeftFoot, TrackerRole.LeftKnee),
@@ -65,6 +68,10 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
     public Transform? ChestGoal { get; private set; }
 
     public Vector3 ChestForwardLocal { get; private set; } = Vector3.forward;
+
+    public Transform? VrikRoot { get; private set; }
+
+    public Vector3 HipsForwardLocal { get; private set; } = Vector3.forward;
 
     public IntPtr AttachedVrik { get; private set; }
 
@@ -139,6 +146,7 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
         AttachedVrik = IntPtr.Zero;
         PelvisTarget = null;
         ChestGoal = null;
+        VrikRoot = null;
         LeftLegSolver = null;
         RightLegSolver = null;
         _attachedController = null;
@@ -265,7 +273,7 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
         var floorY = origin.position.y;
 
         var gameFloorY = GameFloorY(controller, hmd.Position, avatarRoot.position.y);
-        var heading = BodyFrame.HeadsetHeading(hmd.Rotation);
+        var heading = BodyHeading(controller, hmd.Rotation);
 
         var user = BodyFrame.Create(hmd.Position, floorY, heading);
         var userInGame = BodyFrame.Create(hmd.Position, gameFloorY, heading);
@@ -321,7 +329,7 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
                 }
             };
 
-            if (role is TrackerRole.LeftFoot or TrackerRole.RightFoot or TrackerRole.Chest)
+            if (role is TrackerRole.LeftFoot or TrackerRole.RightFoot or TrackerRole.Chest or TrackerRole.Hips)
                 forwardLocal[role] = Quaternion.Inverse(target.Rotation) * user.Forward;
 
             var shin = role switch
@@ -425,6 +433,38 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
         return (rotation, offset);
     }
 
+    // In a T-pose the hands give the body's facing; the headset alone carries any head turn into the hips.
+    private static Vector3 BodyHeading(PlayerController controller, Quaternion hmdRotation)
+    {
+        var headset = BodyFrame.HeadsetHeading(hmdRotation);
+        var left = controller.PlayerVR.LeftController?.Transform;
+        var right = controller.PlayerVR.RightController?.Transform;
+
+        if (left == null || right == null)
+            return headset;
+
+        var across = right.position - left.position;
+        across.y = 0f;
+
+        if (across.magnitude < MinimumArmSpan)
+        {
+            Logger.Info("Hands not spread for a T-pose; using the headset for facing.");
+            return headset;
+        }
+
+        var hands = Vector3.Cross(across.normalized, Vector3.up);
+        var difference = Vector3.Angle(hands, headset);
+
+        if (difference > MaxHandHeadingDifference)
+        {
+            Logger.Info($"Hands and headset disagree by {difference:F0} deg; using the headset for facing.");
+            return headset;
+        }
+
+        Logger.Info($"Facing from hands, {Vector3.SignedAngle(headset, hands, Vector3.up):+0;-0;0} deg from the headset.");
+        return hands;
+    }
+
     private static float GameFloorY(PlayerController controller, Vector3 headPosition, float fallback)
     {
         const float minimumBelowHead = 0.5f;
@@ -503,9 +543,26 @@ internal sealed class CalibrationService(OpenVrService openVr, SkeletonService s
         ChestForwardLocal = _forwardLocal.TryGetValue(TrackerRole.Chest, out var chestForward) ? chestForward : Vector3.forward;
         VrikLegs.SetBodyTargets(controller, PelvisTarget, ChestGoal);
 
+        HipsForwardLocal = _forwardLocal.TryGetValue(TrackerRole.Hips, out var hipsForward) ? hipsForward : Vector3.forward;
+        VrikRoot = PelvisTarget != null ? FollowableRoot(controller) : null;
+
         _attachedController = controller;
         AttachedVrik = controller.PlayerIK.VrIK.Pointer;
         IsCalibrated = true;
+    }
+
+    // With a pelvis target and no VRIK legs, VRIK stops turning its root, so we do it (as Final IK's VRIKRootController would).
+    private static Transform? FollowableRoot(PlayerController controller)
+    {
+        var root = controller.PlayerIK.VrIK.references.root;
+
+        if (root == null || root == controller.transform || controller.PlayerVR.transform.IsChildOf(root))
+        {
+            Logger.Warning("The avatar root also carries the player or camera rig; leaving it where the game puts it.");
+            return null;
+        }
+
+        return root;
     }
 
     private static Transform VrikTarget(ref GameObject? holder, string name)

@@ -1,12 +1,13 @@
+extern alias ReplayModApi;
+
 using FBTMod.Models;
 using FBTMod.Replay;
-using Il2CppRUMBLE.Players;
 using MelonLoader;
-using ReplayMod;
-using ReplayMod.Replay;
-using ReplayMod.Replay.Serialization;
+using ReplayModApi::ReplayMod.Replay;
+using ReplayModApi::ReplayMod.Replay.Serialization;
 using UnityEngine;
 using PoseDict = System.Collections.Generic.Dictionary<FBTMod.Models.TrackerRole, FBTMod.Models.TrackerPose>;
+using ReplayMod = ReplayModApi::ReplayMod;
 
 namespace FBTMod;
 
@@ -47,12 +48,10 @@ internal static class FBTReplayExtension
                 var player = ReplayMod.Core.Main.Recording.RecordedPlayers[i];
                 if (player == null) continue;
 
-                if (player.Controller.controllerType != ControllerType.Local) continue;
+                var poses = ReplaySupport.GetBodyPoses(player.Controller);
+                if (poses == null || poses.Count == 0) continue;
 
-                var fbt = ReplaySupport.Calibration;
-                if (fbt is not { IsCalibrated: true, IsCalibrating: false }) continue;
-
-                transforms[i] = fbt.RuntimeTrackerTransforms;
+                transforms[i] = poses;
             }
 
             if (transforms.Values.Count == 0) return;

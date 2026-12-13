@@ -1,3 +1,4 @@
+using FBTMod.IK;
 using FBTMod.Networking;
 using FBTMod.Replay;
 using FBTMod.Services;
@@ -6,6 +7,7 @@ using Il2CppRUMBLE.Players;
 using MelonLoader;
 using RumbleModdingAPI.RMAPI;
 using UIFramework;
+using UnityEngine;
 using FbtMod = FBTMod.FbtMod;
 
 [assembly: MelonInfo(typeof(FbtMod), "FBTMod", "1.0.0", "ERROR")]
@@ -26,12 +28,14 @@ public class FbtMod : MelonMod
     private readonly INetworkingService _networking;
     private readonly EyeTrackingService _eyeTracking = new();
 
+    private int _legsSolvedFrame = -1;
+
     public FbtMod()
     {
         _calibration = new CalibrationService(_openVr, _skeleton);
         _footPoses = new FootPoseService(_calibration);
         _bodyTracking = new BodyTrackingService(_openVr, _calibration);
-        _networking = new NetworkingService(_calibration);
+        _networking = new NetworkingService(_calibration, _eyeTracking);
     }
 
     public static Player LocalPlayer => PlayerManager.instance.LocalPlayer;
@@ -44,6 +48,9 @@ public class FbtMod : MelonMod
         UI.RegisterMelon(this, settings.Category, settings.EyeCategory);
 
         _eyeTracking.Bind(settings, this);
+
+        VrikSolverPatch.Solving += OnVrikSolving;
+        VrikSolverPatch.Solved += OnVrikSolved;
 
         _openVr.Initialize();
         _networking.Start(settings);
@@ -64,7 +71,7 @@ public class FbtMod : MelonMod
     private void OnMapInitialized()
     {
         _skeleton.EnsureReferenceSkeleton();
-        _calibration.Reset();
+        _calibration.OnMapChanged();
         _bodyTracking.CreateDebugSpheres();
         _networking.OnMapInitialized();
         _eyeTracking.OnMapInitialized();
@@ -79,22 +86,49 @@ public class FbtMod : MelonMod
         if (!_openVr.IsInitialized || LocalPlayer?.Controller == null)
             return;
 
-        _openVr.UpdateTrackers(LocalPlayer.Controller.PlayerVR.transform);
+        _openVr.UpdateTrackers(TrackingOrigin(LocalPlayer.Controller));
         _bodyTracking.UpdateRuntimeTrackers();
     }
 
     public override void OnLateUpdate()
     {
+        _calibration.EnsureAttached();
+
         if (_calibration.IsCalibrated && !_calibration.IsCalibrating)
         {
-            _bodyTracking.UpdateRuntimeTrackers();
-            _bodyTracking.ApplyHipAndChestTracking();
             _footPoses.UpdateSequences();
-            _bodyTracking.SolveLegs();
+
+            if (_legsSolvedFrame != Time.frameCount)
+                _bodyTracking.SolveLegs();
         }
 
         _networking.LateUpdate();
         _eyeTracking.LateUpdate();
         ReplaySupport.LateUpdate();
+    }
+
+    internal static Transform TrackingOrigin(PlayerController controller)
+    {
+        var origin = controller.PlayerVR.Origin;
+        return origin != null ? origin : controller.PlayerVR.transform;
+    }
+
+    // The rig has moved since OnUpdate; re-read the trackers so the body doesn't trail behind it.
+    private void OnVrikSolving(IntPtr vrik)
+    {
+        if (!_calibration.IsCalibrated || _calibration.IsCalibrating || vrik != _calibration.AttachedVrik || LocalPlayer?.Controller == null)
+            return;
+
+        _openVr.UpdateTrackers(TrackingOrigin(LocalPlayer.Controller));
+        _bodyTracking.UpdateRuntimeTrackers();
+    }
+
+    private void OnVrikSolved(IntPtr vrik)
+    {
+        if (!_calibration.IsCalibrated || _calibration.IsCalibrating || vrik != _calibration.AttachedVrik)
+            return;
+
+        _bodyTracking.SolveLegs();
+        _legsSolvedFrame = Time.frameCount;
     }
 }

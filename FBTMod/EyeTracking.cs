@@ -83,7 +83,6 @@ internal sealed class EyeTracking(PlayerController owner, EyeTrackingService ser
         }
         if (Type is FBTType.Networked)
         {
-            // APPLY NETWORKING
             UpdateBones();
         }
         if (Type is FBTType.Animated)
@@ -101,14 +100,14 @@ internal sealed class EyeTracking(PlayerController owner, EyeTrackingService ser
 
     public void SetLeftEyeRot(Quaternion rot)
     {
-        LeftPitch = rot.eulerAngles.x;
-        LeftYaw = rot.eulerAngles.y;
+        LeftPitch = Mathf.DeltaAngle(0f, rot.eulerAngles.x);
+        LeftYaw = Mathf.DeltaAngle(0f, rot.eulerAngles.y);
     }
 
     public void SetRightEyeRot(Quaternion rot)
     {
-        RightPitch = rot.eulerAngles.x;
-        RightYaw = rot.eulerAngles.y;
+        RightPitch = Mathf.DeltaAngle(0f, rot.eulerAngles.x);
+        RightYaw = Mathf.DeltaAngle(0f, rot.eulerAngles.y);
     }
 
     public void SetCloseAmount(float closeAmount) => CloseAmount = closeAmount;

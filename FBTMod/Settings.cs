@@ -23,6 +23,10 @@ internal sealed class Settings
             "Starts FBT Calibration. Line yourself up with the shown pose, then pres both triggers to confirm.",
             calibration.StartCalibration);
 
+        UI.CreateButtonEntry(Category, "Clear Calibration", "Clear Calibration",
+            "Forgets the FBT calibration and gives your legs back to the game.",
+            calibration.Reset);
+
         ShowTrackingMarkers = Category.CreateEntry("FBT_ShowTrackingMarkers", false, "Show Tracking Markers",
             "Show spheres at the location of each body tracker.");
         bodyTracking.ShowDebug = ShowTrackingMarkers.Value;

@@ -48,7 +48,7 @@ internal sealed class DrivenBody
 
     public float LastReceived { get; private set; }
 
-    public bool IsAlive => Controller != null && !Controller.WasCollected && Controller.PlayerVR != null;
+    public bool IsAlive => Controller != null && !Controller.WasCollected && (!_rootRelative || Controller.PlayerVR != null);
 
     public Dictionary<TrackerRole, TrackerPose> WorldPoses { get; } = [];
 
@@ -92,7 +92,7 @@ internal sealed class DrivenBody
         if (!IsAlive)
             return;
 
-        var root = Controller.PlayerVR.transform;
+        var root = _rootRelative ? Controller.PlayerVR.transform : null;
         var t = _smoothing > 0f ? 1f - Mathf.Exp(-_smoothing * deltaTime) : 1f;
 
         WorldPoses.Clear();
@@ -104,8 +104,8 @@ internal sealed class DrivenBody
             shown.Rotation = Quaternion.Slerp(shown.Rotation, target.Rotation, t);
 
             var world = World(role);
-            world.Position = _rootRelative ? root.TransformPoint(shown.Position) : shown.Position;
-            world.Rotation = _rootRelative ? RotationHelpers.ToWorldRotation(root, shown.Rotation) : shown.Rotation;
+            world.Position = root != null ? root.TransformPoint(shown.Position) : shown.Position;
+            world.Rotation = root != null ? RotationHelpers.ToWorldRotation(root, shown.Rotation) : shown.Rotation;
             WorldPoses[role] = world;
         }
 
